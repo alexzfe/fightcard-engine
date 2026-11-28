@@ -315,7 +315,7 @@ def test_curl_transport_default_session_impersonates_chrome(monkeypatch):
     assert [s.init for s in made] == [{"impersonate": "chrome"}]
 
 
-def test_curl_transport_get(monkeypatch):
+def test_curl_transport_get():
     from fightcard.ufcstats import client as mod
 
     session = FakeCurlSession()
@@ -444,6 +444,32 @@ def test_stale_cookie_in_a_new_session_is_resolved_by_a_fresh_solve(clock, cooki
     assert (get2["method"], get2["cookies"]) == ("GET", {"_fmc": "new"})
     assert json.loads(cookie_file.read_text()) == {"value": "new", "obtained_at": post["at"]}
     assert client.requests == 3
+
+
+def test_post_returning_the_same_cookie_counts_as_no_new_cookie(
+    clock, cookie_file, fixture_html, caplog
+):
+    """A rejected POST (2xx, no Set-Cookie) still reports the session jar's _fmc: the one we sent."""
+    cookie_file.parent.mkdir(parents=True)
+    saved = json.dumps({"value": "old", "obtained_at": clock() - DAY})
+    cookie_file.write_text(saved)
+    challenge = HttpResponse(200, fixture_html("challenge_target.html"))
+    rejected = ok("", {"_fmc": "old"})
+    client, transport = make_client(
+        clock,
+        cookie_file,
+        [challenge, rejected, challenge, rejected, challenge],
+        browser=lambda url: None,
+    )
+
+    with caplog.at_level("WARNING", logger="fightcard.ufcstats.client"), pytest.raises(Halt):
+        client.get(URL)
+
+    assert [c["method"] for c in transport.calls] == ["GET", "POST", "GET", "POST", "GET"]
+    assert all(c["cookies"] == {"_fmc": "old"} for c in transport.calls)
+    assert cookie_file.read_text() == saved  # not rewritten: the dead cookie keeps its obtained_at
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings.count("challenge POST returned 200 without _fmc") == 2
 
 
 def test_stealthy_cookie_returns_fmc(monkeypatch):
