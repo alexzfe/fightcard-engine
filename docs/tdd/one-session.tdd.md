@@ -54,8 +54,9 @@ Tests that passed at RED, as planned (they guard behaviour the `Client` already 
 |---|---|---|
 | `uv run pytest -m live tests/ufcstats/test_client_live.py -v` | the user (Claude makes no ufcstats requests) | **PENDING: not run yet. Paste the output here.** |
 
-`test_live_handshake_and_page` expects: not a challenge page, `b-statistics__table-events` in the text, at most 3
-requests (GET, challenge POST, GET).
+`test_live_handshake_and_page` expects, with one `Client`: the upcoming page and then the completed events listing
+(`stage.COMPLETED_URL`), neither a challenge page, `b-statistics__table-events` in both, at most 4 requests (GET,
+challenge POST, GET, then the listing).
 
 ## Test specification
 
@@ -66,14 +67,14 @@ requests (GET, challenge POST, GET).
 | 3 | The 2026-11 page is detected as a challenge | `test_pow.py::test_target_page_is_a_challenge` | unit | PASS |
 | 4 | The session is made once, lazily, with `impersonate="chrome"`; GET, POST, GET all go through it | `test_client.py::test_curl_transport_uses_one_session_for_get_and_post`, `test_curl_transport_default_session_impersonates_chrome`, `test_curl_transport_get` | unit (fake session) | PASS |
 | 5 | The challenge POST is `http_version="v1"`, urlencoded body, `Content-Type`, `Origin`, `Referer` | `test_curl_transport_post_format` | unit | PASS |
-| 6 | A reply with no cookies reports the session jar's (a dict or curl_cffi `Cookies`); the reply's own cookie wins (Review Focus 2) | `test_curl_transport_reports_session_jar_cookies[2]`, `test_curl_transport_reply_cookie_wins_over_the_jar` | unit | PASS |
+| 6 | A reply with no cookies reports the session jar's (a dict or curl_cffi `Cookies`); the reply's own cookie wins (Review Focus 2) | `test_curl_transport_reports_session_jar_cookies[dict]` and `[curl_cffi Cookies]`, `test_curl_transport_reply_cookie_wins_over_the_jar` | unit | PASS |
 | 7 | Any exception, the session factory's too, is a `TransportError` starting `GET `/`POST `; the same session serves the next request (Review Focus 3) | `test_curl_transport_wraps_exceptions`, `test_curl_transport_wraps_a_failing_session_factory` | unit | PASS |
 | 8 | `Client` defaults to `CurlTransport` | `test_client_defaults_to_curl_transport` | unit | PASS |
 | 9 | A cached `_fmc` within its 7 days that a new session is challenged on is re-solved, with no browser call, and the new cookie saved (Review Focus 1) | `test_stale_cookie_in_a_new_session_is_resolved_by_a_fresh_solve` | unit (FakeTransport) | PASS |
 | 10 | A 2xx POST whose reply carries only the `_fmc` that was sent is no new cookie: the file and its `obtained_at` stay, `challenge POST returned 200 without _fmc` is logged, the client goes on to the browser fallback | `test_post_returning_the_same_cookie_counts_as_no_new_cookie` | unit | PASS |
 | 11 | With no browser installed the run halts with exactly `browser fallback unavailable: no browser in this image`, no banner, no cookie file (Review Focus 5) | `test_missing_browser_halts_with_a_plain_message` | unit | PASS |
 | 12 | Any other browser error still halts as `browser fallback failed: …` | `test_other_browser_errors_keep_their_message` | unit | PASS |
-| 13 | The real handshake: one `Client`, the upcoming page, at most 3 requests | `test_client_live.py::test_live_handshake_and_page` | live (`-m live`) | PENDING (user step) |
+| 13 | The real handshake: one `Client`, the upcoming page and then the completed events listing, at most 4 requests | `test_client_live.py::test_live_handshake_and_page` | live (`-m live`) | PENDING (user step) |
 | 14 | SERVICE.md says one HTTP session per run and names the plain halt; scraper.tdd.md Step 0 points here | `test_docs.py::test_service_doc_says_the_ufcstats_client_uses_one_http_session_per_run`, `test_scraper_evidence_points_at_the_one_session_evidence` | doc | PASS |
 
 Removed with `ScraplingTransport`: `test_scrapling_transport_get`,
@@ -104,6 +105,8 @@ The two changed modules, `client.py` and `pow.py`, are at 100%. The 6 missed lin
 | 2 | APPROVE | Fixed in `bc24cc1`/`c7a785c`: `CurlTransport` reports the session jar, so a rejected 2xx echoed the cookie that was sent and `_post_solution` took it for a new one. Finding 2: open, below |
 | 2 review fixes | APPROVE | |
 | 3 (option A) | APPROVE | |
+| 4 | APPROVE | The live run is pending (above). Nits, fixed in the commit after `aba5044`: the live test read one page, and row 6 named a test id that doesn't exist (`[2]`) |
+| Whole branch | APPROVE, conditional on the live run | The `challenge POST returned … without _fmc` warning keeps its wording, to match the prod logs. curl_cffi should be declared directly (follow-up, below). The live test now covers a second page on the same session |
 
 ## Decisions
 
@@ -123,6 +126,8 @@ The two changed modules, `client.py` and `pow.py`, are at 100%. The 6 missed lin
 - **`Client._get` could adopt a new `_fmc` from a GET reply** (Task 2 review, finding 2). Today only the POST's
   reply is read for a new cookie; one that ufcstats set on a GET stays in the session jar (so the run works) but
   isn't written to the cookie file.
+- **Declare `curl_cffi>=0.16` directly in `pyproject.toml`.** `client.py` imports it, and today it comes only
+  through scrapling.
 - **Retry after a failed daily run** at the next hourly slot, instead of waiting 24 h.
 - **The engine's last failed stage** in the site's stale-data issue (#28).
 - **Staging `/v1/`** has been stuck at `generated_at` 2026-10-28; investigate separately.

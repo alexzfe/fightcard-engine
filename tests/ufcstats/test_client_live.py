@@ -3,6 +3,7 @@
 import pytest
 from fightcard.ufcstats.client import Client
 from fightcard.ufcstats.pow import is_challenge
+from fightcard.ufcstats.stage import COMPLETED_URL  # the completed events listing, as the scrape fetches it
 
 pytestmark = pytest.mark.live
 
@@ -15,4 +16,9 @@ def test_live_handshake_and_page(tmp_path):
 
     assert not is_challenge(text)
     assert "b-statistics__table-events" in text  # the table parsers.py reads
-    assert client.requests <= 3  # GET, challenge POST, GET
+
+    listing = client.get(COMPLETED_URL)  # a second page on the same session: no new challenge
+
+    assert not is_challenge(listing)
+    assert "b-statistics__table-events" in listing
+    assert client.requests <= 4  # GET, challenge POST, GET, then the listing
