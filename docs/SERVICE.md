@@ -81,6 +81,11 @@ gate → scrape → segments → images → model pull → score → publish
   and exits. Each stage inherits the locked file, so the lock is held until the stage is gone too, even if its run
   was killed. The scheduler also never starts a run while its previous one is still going. While it holds the lock,
   a run writes `state/run.json` (its pid and start time) for the health check.
+- The ufcstats client uses **one HTTP session per run**: scrape's process makes one curl_cffi session and sends every
+  page request and the proof-of-work POST through it. Since 2026-11 ufcstats takes a solution, and the `_fmc` cookie
+  it earns, only from the client that fetched the challenge; a cached `_fmc` that the new session is challenged on
+  is solved again in that session. The image has no browser, so when two solves fail the scrape exits 1 with
+  `browser fallback unavailable: no browser in this image` ([evidence](tdd/one-session.tdd.md)).
 - Logs go to **stdout** (`docker logs`), one line per stage:
   `fightcard-run run=<id> step=score status=ok exit=0 duration_s=4.12`, plus a start and an end line per run.
 
