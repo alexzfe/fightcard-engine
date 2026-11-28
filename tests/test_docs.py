@@ -417,3 +417,20 @@ def test_contract_says_when_generated_at_moves():
     contract = (REPO / "docs" / "CONTRACT.md").read_text()
     assert "`generated_at` is when `scrape` last changed the data" in contract
     assert "live refresh" in contract
+
+
+# The ufcstats client keeps one HTTP session per run (fix/ufcstats-one-session).
+
+def test_service_doc_says_the_ufcstats_client_uses_one_http_session_per_run():
+    """Since 2026-11 ufcstats takes a proof-of-work solution, and the _fmc it earns, only from the client that fetched
+    the challenge; and the image has no browser to fall back to."""
+    run = " ".join(service_doc().split("## A run")[1].split("\n## ")[0].split())
+    for term in ("one HTTP session per run", "curl_cffi", "`_fmc`", "proof-of-work",
+                 "browser fallback unavailable: no browser in this image"):
+        assert term in run, term
+
+
+def test_scraper_evidence_points_at_the_one_session_evidence():
+    step0 = (REPO / "docs" / "tdd" / "scraper.tdd.md").read_text().split("## Step 0")[1].split("\n## ")[0]
+    assert "**Update 2026-11-28:**" in step0 and "one-session.tdd.md" in step0
+    assert (REPO / "docs" / "tdd" / "one-session.tdd.md").is_file()
