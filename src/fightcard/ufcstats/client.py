@@ -78,7 +78,10 @@ def _cookie_dict(cookies) -> dict[str, str]:
 
 
 def _jar_dict(cookies) -> dict[str, str]:
-    """curl_cffi's Cookies (read with get_dict: its mapping access can raise CookieConflict) or a dict."""
+    """curl_cffi's Cookies or a dict.
+
+    Cookies is read with get_dict: its mapping access can raise CookieConflict.
+    """
     get_dict = getattr(cookies, "get_dict", None)
     return _cookie_dict(get_dict() if get_dict else dict(cookies or {}))
 
@@ -241,7 +244,9 @@ class Client:
             retry_transport_errors=False,
         )
         cookie = resp.cookies.get(COOKIE_NAME)
-        if 200 <= resp.status < 300 and cookie:
+        # The transport reports its session jar too, so a rejected POST can echo the cookie
+        # we sent: only a different one is a new cookie.
+        if 200 <= resp.status < 300 and cookie and cookie != self._cookie:
             self._store_cookie(cookie)
             return True
         log.warning("challenge POST returned %s without %s", resp.status, COOKIE_NAME)
