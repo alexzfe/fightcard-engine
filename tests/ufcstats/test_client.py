@@ -238,7 +238,7 @@ def test_request_count_is_tracked(clock, cookie_file):
     assert client.requests == 2
 
 
-# --- default adapters (scrapling), with scrapling itself faked -----------------
+# --- default adapters (curl_cffi, scrapling), with the libraries themselves faked ---
 
 class FakeScraplingResponse:
     def __init__(self, status=200, html="<html/>", cookies=None):
@@ -247,89 +247,203 @@ class FakeScraplingResponse:
         self.cookies = cookies if cookies is not None else {}
 
 
-def test_scrapling_transport_get(monkeypatch):
-    from fightcard.ufcstats import client as mod
-
-    calls = []
-
-    class FakeFetcher:
-        @staticmethod
-        def get(url, **kw):
-            calls.append((url, kw))
-            return FakeScraplingResponse(200, "page", ({"name": "_fmc", "value": "v"}, {"bad": 1}))
-
-    monkeypatch.setattr(mod, "Fetcher", FakeFetcher)
-    assert mod.ScraplingTransport().get(URL, {"_fmc": "x"}) == HttpResponse(200, "page", {"_fmc": "v"})
-    assert calls[0][1]["impersonate"] == "chrome"
-    assert calls[0][1]["cookies"] == {"_fmc": "x"}
-
-
 class FakeCurlResponse:
-    status_code = 204
-    text = ""
-    cookies = {"_fmc": "posted"}
+    def __init__(self, status_code=200, text="page", cookies=None):
+        self.status_code = status_code
+        self.text = text
+        self.cookies = cookies if cookies is not None else {}
 
 
-def fake_curl_session(calls, raises=None):
-    class FakeSession:
-        def __init__(self, **kw):
-            calls.append(("init", kw))
+class FakeCurlSession:
+    """Stands in for curl_cffi's Session: records each request, keeps a cookie jar."""
 
-        def __enter__(self):
-            return self
+    def __init__(self, **kw):
+        self.init = kw
+        self.calls: list[tuple[str, str, dict]] = []
+        self.cookies = {}
+        self.replies: list = []
 
-        def __exit__(self, *exc):
-            return False
+    def _next(self, method, url, kw):
+        self.calls.append((method, url, kw))
+        nxt = self.replies.pop(0) if self.replies else FakeCurlResponse()
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
 
-        def post(self, url, **kw):
-            calls.append(("post", url, kw))
-            if raises:
-                raise raises
-            return FakeCurlResponse()
+    def get(self, url, **kw):
+        return self._next("GET", url, kw)
 
-    return FakeSession
+    def post(self, url, **kw):
+        return self._next("POST", url, kw)
 
 
-def test_challenge_post_is_http1_form_with_origin_and_referer(monkeypatch):
+POST_URL = "http://ufcstats.com/__c"
+
+
+def test_curl_transport_uses_one_session_for_get_and_post():
     from fightcard.ufcstats import client as mod
 
-    calls = []
-    monkeypatch.setattr(mod, "CurlSession", fake_curl_session(calls))
-    resp = mod.ScraplingTransport().post(
-        "http://ufcstats.com/__c", {"nonce": "a+b/c", "n": "17"}, {"_fmc": "old"}, referer=URL
-    )
+    sessions = []
+
+    def factory():
+        sessions.append(FakeCurlSession())
+        return sessions[-1]
+
+    transport = mod.CurlTransport(session_factory=factory)
+    assert sessions == []  # created lazily, on the first request
+    transport.get(URL, {})
+    transport.post(POST_URL, {"nonce": "abc", "n": "7"}, {}, referer=URL)
+    transport.get(URL, {"_fmc": "x"})
+
+    assert len(sessions) == 1
+    assert [method for method, _, _ in sessions[0].calls] == ["GET", "POST", "GET"]
+
+
+def test_curl_transport_default_session_impersonates_chrome(monkeypatch):
+    from fightcard.ufcstats import client as mod
+
+    made = []
+
+    def session(**kw):
+        made.append(FakeCurlSession(**kw))
+        return made[-1]
+
+    monkeypatch.setattr(mod, "CurlSession", session)
+    transport = mod.CurlTransport()
+    transport.get(URL, {})
+    transport.get(URL, {})
+    assert [s.init for s in made] == [{"impersonate": "chrome"}]
+
+
+def test_curl_transport_get(monkeypatch):
+    from fightcard.ufcstats import client as mod
+
+    session = FakeCurlSession()
+    session.replies = [FakeCurlResponse(200, "page", {"_fmc": "v"})]
+    resp = mod.CurlTransport(session_factory=lambda: session).get(URL, {"_fmc": "x"})
+
+    assert resp == HttpResponse(200, "page", {"_fmc": "v"})
+    assert session.calls == [("GET", URL, {"cookies": {"_fmc": "x"}, "timeout": 30})]
+
+
+def test_curl_transport_post_format():
+    from fightcard.ufcstats import client as mod
+
+    session = FakeCurlSession()
+    session.replies = [FakeCurlResponse(204, "", {"_fmc": "posted"})]
+    transport = mod.CurlTransport(session_factory=lambda: session)
+    resp = transport.post(POST_URL, {"nonce": "abc", "n": "7"}, {"_fmc": "old"}, referer=URL)
 
     assert resp == HttpResponse(204, "", {"_fmc": "posted"})
-    (_, init), (_, url, kw) = calls
-    assert init["impersonate"] == "chrome"
-    assert url == "http://ufcstats.com/__c"
-    assert kw["data"] == "nonce=a%2Bb%2Fc&n=17"
+    ((method, url, kw),) = session.calls
+    assert (method, url) == ("POST", POST_URL)
     assert kw["http_version"] == "v1"
+    assert kw["data"] == "nonce=abc&n=7"
     assert kw["headers"] == {
         "Content-Type": "application/x-www-form-urlencoded",
         "Origin": "http://ufcstats.com",
         "Referer": URL,
     }
     assert kw["cookies"] == {"_fmc": "old"}
+    assert kw["timeout"] == 30
+
+    transport.post(POST_URL, {"nonce": "a+b/c", "n": "17"}, {}, referer=URL)
+    assert session.calls[-1][2]["data"] == "nonce=a%2Bb%2Fc&n=17"
 
 
-def test_transport_wraps_curl_errors(monkeypatch):
+def _real_jar(cookies):
+    from curl_cffi.requests import Cookies
+
+    return Cookies(cookies)
+
+
+@pytest.mark.parametrize("jar", [dict, _real_jar], ids=["dict", "curl_cffi Cookies"])
+def test_curl_transport_reports_session_jar_cookies(jar):
+    from fightcard.ufcstats import client as mod
+
+    session = FakeCurlSession()
+    session.cookies = jar({"_fmc": "jar"})
+    session.replies = [FakeCurlResponse(200, "", jar({})), FakeCurlResponse(200, "page", jar({}))]
+    transport = mod.CurlTransport(session_factory=lambda: session)
+
+    # the reply set no cookie itself (the server set it on a redirect, or earlier in the session)
+    assert transport.post(POST_URL, {"nonce": "a", "n": "1"}, {}, referer=URL).cookies == {"_fmc": "jar"}
+    assert transport.get(URL, {}).cookies == {"_fmc": "jar"}
+
+
+def test_curl_transport_reply_cookie_wins_over_the_jar():
+    from fightcard.ufcstats import client as mod
+
+    session = FakeCurlSession()
+    session.cookies = {"_fmc": "jar", "other": "kept"}
+    session.replies = [FakeCurlResponse(204, "", {"_fmc": "reply"})]
+    transport = mod.CurlTransport(session_factory=lambda: session)
+
+    resp = transport.post(POST_URL, {"nonce": "a", "n": "1"}, {}, referer=URL)
+    assert resp.cookies == {"_fmc": "reply", "other": "kept"}
+
+
+def test_curl_transport_wraps_exceptions():
     from curl_cffi.requests.exceptions import RequestException
 
     from fightcard.ufcstats import client as mod
 
-    class BrokenFetcher:
-        @staticmethod
-        def get(url, **kw):
-            raise RequestException("curl: (16) framing")
+    sessions = []
 
-    monkeypatch.setattr(mod, "Fetcher", BrokenFetcher)
-    monkeypatch.setattr(mod, "CurlSession", fake_curl_session([], RequestException("curl: (16)")))
-    transport = mod.ScraplingTransport()
-    with pytest.raises(TransportError):
+    def factory():
+        sessions.append(FakeCurlSession())
+        return sessions[-1]
+
+    transport = mod.CurlTransport(session_factory=factory)
+    transport.get(URL, {})
+    session = sessions[0]
+    session.replies = [RequestException("curl: (56) Recv failure"), OSError("curl: (16)")]
+
+    with pytest.raises(TransportError, match=r"^GET http://ufcstats\.com/statistics/events/upcoming: "):
         transport.get(URL, {})
-    with pytest.raises(TransportError):
-        transport.post("http://ufcstats.com/__c", {"nonce": "a", "n": "1"}, {}, referer=URL)
+    with pytest.raises(TransportError, match=r"^POST http://ufcstats\.com/__c: "):
+        transport.post(POST_URL, {"nonce": "a", "n": "1"}, {}, referer=URL)
+
+    # the session stays usable: the next request goes through the same one
+    assert transport.get(URL, {}) == HttpResponse(200, "page", {})
+    assert sessions == [session]
+
+
+def test_curl_transport_wraps_a_failing_session_factory():
+    from fightcard.ufcstats import client as mod
+
+    def factory():
+        raise RuntimeError("no libcurl")
+
+    with pytest.raises(TransportError, match="^GET "):
+        mod.CurlTransport(session_factory=factory).get(URL, {})
+
+
+def test_client_defaults_to_curl_transport(tmp_path):
+    from fightcard.ufcstats import client as mod
+
+    assert isinstance(Client(cookie_file=tmp_path / "c.json").transport, mod.CurlTransport)
+    assert not hasattr(mod, "ScraplingTransport")
+
+
+def test_stale_cookie_in_a_new_session_is_resolved_by_a_fresh_solve(clock, cookie_file, fixture_html):
+    """A cached _fmc within its 7 days, earned by an earlier process's session, isn't accepted."""
+    cookie_file.parent.mkdir(parents=True)
+    cookie_file.write_text(json.dumps({"value": "old", "obtained_at": clock() - DAY}))
+    challenge = HttpResponse(200, fixture_html("challenge_target.html"))
+    client, transport = make_client(
+        clock, cookie_file, [challenge, HttpResponse(204, "", {"_fmc": "new"}), ok("real")]
+    )  # browser=no_browser: a browser call fails the test
+
+    assert client.get(URL) == "real"
+
+    get1, post, get2 = transport.calls
+    assert (get1["method"], get1["cookies"]) == ("GET", {"_fmc": "old"})
+    assert (post["method"], post["url"]) == ("POST", POST_URL)
+    assert post["data"]["nonce"] == "ca3ea124529c7eb2"
+    assert (get2["method"], get2["cookies"]) == ("GET", {"_fmc": "new"})
+    assert json.loads(cookie_file.read_text()) == {"value": "new", "obtained_at": post["at"]}
+    assert client.requests == 3
 
 
 def test_stealthy_cookie_returns_fmc(monkeypatch):
