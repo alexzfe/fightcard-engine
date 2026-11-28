@@ -5,6 +5,9 @@
 - Proof-of-work challenges are solved in Python (see pow.py). If that fails twice
   the `browser` callable (StealthyFetcher by default) obtains the `_fmc` cookie.
 - `_fmc` is cached to `cookie_file` for 7 days so CI can reuse it across runs.
+- One curl_cffi session per Client: ufcstats ties a challenge and its `_fmc` to the
+  client that fetched it (2026-11-28). A cached cookie that a new session is challenged
+  on is simply re-solved in that session.
 
 Transport, clock, sleep and browser are injectable so tests stay offline.
 """
@@ -22,7 +25,7 @@ from typing import Protocol
 from urllib.parse import urlencode, urljoin, urlsplit
 
 from curl_cffi.requests import Session as CurlSession
-from scrapling.fetchers import Fetcher, StealthyFetcher
+from scrapling.fetchers import StealthyFetcher
 
 from fightcard.ufcstats.pow import is_challenge, parse_challenge, solve
 
@@ -74,8 +77,10 @@ def _cookie_dict(cookies) -> dict[str, str]:
     return out
 
 
-def _to_response(resp) -> HttpResponse:
-    return HttpResponse(status=resp.status, text=resp.html_content, cookies=_cookie_dict(resp.cookies))
+def _jar_dict(cookies) -> dict[str, str]:
+    """curl_cffi's Cookies (read with get_dict: its mapping access can raise CookieConflict) or a dict."""
+    get_dict = getattr(cookies, "get_dict", None)
+    return _cookie_dict(get_dict() if get_dict else dict(cookies or {}))
 
 
 def _origin(url: str) -> str:
@@ -83,18 +88,40 @@ def _origin(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-class ScraplingTransport:
-    """GETs via scrapling Fetcher (curl_cffi, impersonating Chrome).
+class CurlTransport:
+    """Every GET and the challenge POST go through one curl_cffi session (impersonating Chrome).
 
-    The challenge POST goes straight to curl_cffi: ufcstats rejects scrapling's
-    HTTP/2 form POST (curl error 16) and a body without a form content type (400).
-    Verified live 2026-10-25: HTTP/1.1 urlencoded body + Origin/Referer → 204 with _fmc.
-    Any exception below the HTTP layer is raised as TransportError.
+    ufcstats accepts a solution only from the client that fetched the challenge, and the
+    `_fmc` it earns only from that client too (2026-11-28), so the session is created once,
+    on the first request, and kept for the transport's lifetime.
+
+    The POST is HTTP/1.1 with an urlencoded body, a form content type and Origin/Referer:
+    ufcstats rejects an HTTP/2 form POST (curl error 16) and a body without a form content
+    type (400). Verified live 2026-10-25 and 2026-11-28: → 204 with _fmc.
+
+    The cookies returned are the session jar's, overlaid with the reply's own Set-Cookie:
+    the jar also holds a cookie set on a redirect or earlier in the session.
+    Any exception below the HTTP layer is raised as TransportError; the session is kept.
     """
+
+    def __init__(self, session_factory: Callable[[], object] | None = None):
+        # CurlSession is looked up at call time, so tests can replace it on the module.
+        self._session_factory = session_factory or (lambda: CurlSession(impersonate="chrome"))
+        self._session = None
+
+    def _get_session(self):
+        if self._session is None:
+            self._session = self._session_factory()
+        return self._session
+
+    def _response(self, session, resp) -> HttpResponse:
+        cookies = {**_jar_dict(session.cookies), **_jar_dict(resp.cookies)}
+        return HttpResponse(resp.status_code, resp.text, cookies)
 
     def get(self, url: str, cookies: dict[str, str]) -> HttpResponse:
         try:
-            return _to_response(Fetcher.get(url, cookies=cookies, impersonate="chrome", timeout=30))
+            session = self._get_session()
+            return self._response(session, session.get(url, cookies=cookies, timeout=30))
         except Exception as exc:
             raise TransportError(f"GET {url}: {exc}") from exc
 
@@ -107,10 +134,10 @@ class ScraplingTransport:
             "Referer": referer,
         }
         try:
-            with CurlSession(impersonate="chrome") as session:
-                resp = session.post(url, data=urlencode(data), headers=headers, cookies=cookies,
-                                    http_version="v1", timeout=30)
-                return HttpResponse(resp.status_code, resp.text, _cookie_dict(dict(resp.cookies)))
+            session = self._get_session()
+            resp = session.post(url, data=urlencode(data), headers=headers, cookies=cookies,
+                                http_version="v1", timeout=30)
+            return self._response(session, resp)
         except Exception as exc:
             raise TransportError(f"POST {url}: {exc}") from exc
 
@@ -137,7 +164,7 @@ class Client:
         min_interval: float = 3.0,
         backoff: float = 120.0,
     ):
-        self.transport = transport or ScraplingTransport()
+        self.transport = transport or CurlTransport()
         self.cookie_file = cookie_file or default_cookie_file()
         self.clock = clock
         self.sleep = sleep
