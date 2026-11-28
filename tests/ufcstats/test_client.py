@@ -485,6 +485,51 @@ def test_stealthy_cookie_returns_fmc(monkeypatch):
     assert mod.stealthy_cookie(URL) == "browser"
 
 
+PATCHRIGHT_BANNER = (
+    "BrowserType.launch_persistent_context: Executable doesn't exist at "
+    "/root/.cache/ms-playwright/chromium-1248/chrome-linux/chrome\n"
+    "╔════════════════════════════════════════════════════════════╗\n"
+    "║ Looks like Playwright was just installed or updated.       ║\n"
+    "║ Please run the following command to download new browsers: ║\n"
+    "║     playwright install                                     ║\n"
+    "╚════════════════════════════════════════════════════════════╝"
+)
+
+
+def test_missing_browser_halts_with_a_plain_message(clock, cookie_file, fixture_html, monkeypatch):
+    from fightcard.ufcstats import client as mod
+
+    def fetch(url, **kw):
+        raise RuntimeError(PATCHRIGHT_BANNER)
+
+    monkeypatch.setattr(mod.StealthyFetcher, "fetch", fetch)
+    challenge = HttpResponse(200, fixture_html("challenge_target.html"))
+    client, _ = make_client(
+        clock,
+        cookie_file,
+        [challenge, ok(), challenge, ok(), challenge],
+        browser=mod.stealthy_cookie,
+    )
+
+    with pytest.raises(Halt, match="no browser in this image") as err:
+        client.get(URL)
+
+    assert str(err.value) == "browser fallback unavailable: no browser in this image"
+    assert "Executable doesn't exist" not in str(err.value)
+    assert not cookie_file.exists()
+
+
+def test_other_browser_errors_keep_their_message(monkeypatch):
+    from fightcard.ufcstats import client as mod
+
+    def fetch(url, **kw):
+        raise RuntimeError("Timeout 30000ms exceeded")
+
+    monkeypatch.setattr(mod.StealthyFetcher, "fetch", fetch)
+    with pytest.raises(RuntimeError, match="Timeout 30000ms exceeded"):
+        mod.stealthy_cookie(URL)
+
+
 def test_default_cookie_file_honours_xdg_cache_home(monkeypatch, tmp_path):
     from fightcard.ufcstats import client as mod
 
