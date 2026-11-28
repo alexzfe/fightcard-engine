@@ -4,6 +4,7 @@
 - 403/429/5xx: back off `backoff` seconds and retry; two in a row halts the run.
 - Proof-of-work challenges are solved in Python (see pow.py). If that fails twice
   the `browser` callable (StealthyFetcher by default) obtains the `_fmc` cookie.
+  Where no browser is installed (the service image), that fallback halts the run.
 - `_fmc` is cached to `cookie_file` for 7 days so CI can reuse it across runs.
 - One curl_cffi session per Client: ufcstats ties a challenge and its `_fmc` to the
   client that fetched it (2026-11-28). A cached cookie that a new session is challenged
@@ -34,6 +35,7 @@ log = logging.getLogger(__name__)
 COOKIE_NAME = "_fmc"
 COOKIE_TTL = 7 * 86400
 MAX_SOLVES = 2
+NO_BROWSER = "Executable doesn't exist"  # patchright/Playwright: the browser isn't installed
 
 
 class Halt(Exception):
@@ -146,8 +148,16 @@ class CurlTransport:
 
 
 def stealthy_cookie(url: str) -> str | None:
-    """Fallback: let a real (patchright) browser pass the challenge and return `_fmc`."""
-    page = StealthyFetcher.fetch(url, headless=True, network_idle=True, wait=3000)
+    """Fallback: let a real (patchright) browser pass the challenge and return `_fmc`.
+
+    With no browser installed it halts with a plain message, not Playwright's install banner.
+    """
+    try:
+        page = StealthyFetcher.fetch(url, headless=True, network_idle=True, wait=3000)
+    except Exception as exc:
+        if NO_BROWSER in str(exc):
+            raise Halt("browser fallback unavailable: no browser in this image") from exc
+        raise
     return _cookie_dict(page.cookies).get(COOKIE_NAME)
 
 
@@ -268,6 +278,8 @@ class Client:
             log.warning("python solver failed; falling back to browser for %s", COOKIE_NAME)
             try:
                 cookie = self.browser(url)
+            except Halt:
+                raise
             except Exception as exc:
                 raise Halt(f"browser fallback failed: {exc}") from exc
             if not cookie:
