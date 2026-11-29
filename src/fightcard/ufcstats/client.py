@@ -6,9 +6,12 @@
   the `browser` callable (StealthyFetcher by default) obtains the `_fmc` cookie.
   Where no browser is installed (the service image), that fallback halts the run.
 - `_fmc` is cached to `cookie_file` for 7 days so CI can reuse it across runs.
-- One curl_cffi session per Client: ufcstats ties a challenge and its `_fmc` to the
-  client that fetched it (2026-11-28). A cached cookie that a new session is challenged
+- One curl_cffi session per Client, so the cookies a redirect or the challenge POST sets
+  stay with the requests that follow. A cached cookie that a new session is challenged
   on is simply re-solved in that session.
+- The solution is POSTed to the challenge page's final URL (after redirects), and the POST
+  itself is never redirected: curl turns a redirected POST into a GET, whose 200 carries no
+  `_fmc` (2026-11-28: http://ufcstats.com answers 301 to https, then 301 to www).
 
 Transport, clock, sleep and browser are injectable so tests stay offline.
 """
@@ -58,6 +61,8 @@ class HttpResponse:
     status: int
     text: str
     cookies: dict[str, str] = field(default_factory=dict)
+    url: str = ""  # the final URL, after redirects ("" when the transport doesn't say)
+    location: str = ""  # the Location header of a redirect that wasn't followed
 
 
 class Transport(Protocol):
@@ -96,9 +101,12 @@ def _origin(url: str) -> str:
 class CurlTransport:
     """Every GET and the challenge POST go through one curl_cffi session (impersonating Chrome).
 
-    ufcstats accepts a solution only from the client that fetched the challenge, and the
-    `_fmc` it earns only from that client too (2026-11-28), so the session is created once,
-    on the first request, and kept for the transport's lifetime.
+    The session is created once, on the first request, and kept for the transport's lifetime,
+    so a cookie set on a redirect or by the challenge POST is sent with what follows.
+
+    GETs follow redirects and report the final URL. The POST does not (allow_redirects=False):
+    curl would repeat it as a GET, and that GET's 200 looks like an answer. A 3xx comes back
+    as it is, with its Location.
 
     The POST is HTTP/1.1 with an urlencoded body, a form content type and Origin/Referer:
     ufcstats rejects an HTTP/2 form POST (curl error 16) and a body without a form content
@@ -121,7 +129,8 @@ class CurlTransport:
 
     def _response(self, session, resp) -> HttpResponse:
         cookies = {**_jar_dict(session.cookies), **_jar_dict(resp.cookies)}
-        return HttpResponse(resp.status_code, resp.text, cookies)
+        return HttpResponse(resp.status_code, resp.text, cookies, url=str(resp.url or ""),
+                            location=str(resp.headers.get("Location") or ""))
 
     def get(self, url: str, cookies: dict[str, str]) -> HttpResponse:
         try:
@@ -141,7 +150,7 @@ class CurlTransport:
         try:
             session = self._get_session()
             resp = session.post(url, data=urlencode(data), headers=headers, cookies=cookies,
-                                http_version="v1", timeout=30)
+                                http_version="v1", allow_redirects=False, timeout=30)
             return self._response(session, resp)
         except Exception as exc:
             raise TransportError(f"POST {url}: {exc}") from exc
@@ -244,6 +253,7 @@ class Client:
         return self._send(lambda: self.transport.get(url, self._cookies()), url)
 
     def _post_solution(self, url: str, html: str) -> bool:
+        """`url` is where the challenge page was served: the final URL, after redirects."""
         challenge = parse_challenge(html)
         n = solve(challenge)
         post_url = urljoin(url, challenge.path)
@@ -253,6 +263,9 @@ class Client:
             post_url,
             retry_transport_errors=False,
         )
+        if 300 <= resp.status < 400:  # not followed: the solution reached nobody
+            log.warning("challenge POST redirected to %s", resp.location)
+            return False
         cookie = resp.cookies.get(COOKIE_NAME)
         # The transport reports its session jar too, so a rejected POST can echo the cookie
         # we sent: only a different one is a new cookie.
@@ -268,7 +281,7 @@ class Client:
             if not is_challenge(resp.text):
                 break
             try:
-                self._post_solution(url, resp.text)
+                self._post_solution(resp.url or url, resp.text)
             except (ValueError, RuntimeError, TransportError) as exc:
                 log.warning("cannot solve challenge: %s", exc)
                 break
