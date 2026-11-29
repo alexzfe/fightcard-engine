@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from bs4 import BeautifulSoup
-from test_scrape_stage import BASE, UPCOMING_IDS, FakeClient, delisted, make_client, read_fixture, site_pages
+from test_scrape_stage import BASE, STORED, UPCOMING_IDS, FakeClient, delisted, make_client, read_fixture, site_pages
 
 from fightcard.cli import main
 from fightcard.history.ingest import ingest
@@ -28,7 +28,8 @@ from fightcard.ufcstats.parsers import parse_event_detail
 
 HISTORY_HTML = Path(__file__).resolve().parent.parent / "fixtures" / "history" / "html"
 LIVE_ID = UPCOMING_IDS[0]  # UFC Fight Night: Moicano vs. Nolan, 2026-10-31
-LIVE_URL = f"{BASE}/event-details/{LIVE_ID}"
+LIVE_URL = f"{BASE}/event-details/{LIVE_ID}"  # as fetched
+LIVE_PAGE = f"{STORED}/event-details/{LIVE_ID}"  # as the store's `pages` row is keyed
 MORNING = datetime(2026, 10, 31, 9, 17, tzinfo=UTC)
 EVENING = datetime(2026, 10, 31, 23, 5, tzinfo=UTC)
 LATER = datetime(2026, 10, 31, 23, 10, tzinfo=UTC)
@@ -295,7 +296,8 @@ def test_results_go_into_the_history_store_too(tmp_path):
     assert [r[0] for r in rows] == ["win", "win"] + [None] * (BOUTS - 2)
     assert conn.execute("SELECT status, is_ufc, source FROM events WHERE event_id = ?", (LIVE_ID,)).fetchone() == (
         "completed", is_ufc, source)
-    assert conn.execute("SELECT fetched_at FROM pages WHERE url = ?", (LIVE_URL,)).fetchone()[0] == EVENING_ISO
+    assert conn.execute("SELECT fetched_at FROM pages WHERE url = ?", (LIVE_PAGE,)).fetchone()[0] == EVENING_ISO
+    assert conn.execute("SELECT COUNT(*) FROM pages WHERE url = ?", (LIVE_URL,)).fetchone() == (0,)
     conn.close()
 
 

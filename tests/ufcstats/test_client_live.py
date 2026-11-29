@@ -3,16 +3,14 @@
 import pytest
 from fightcard.ufcstats.client import Client
 from fightcard.ufcstats.pow import is_challenge
-from fightcard.ufcstats.stage import COMPLETED_URL  # the completed events listing, as the scrape fetches it
+from fightcard.ufcstats.stage import COMPLETED_URL, UPCOMING_URL  # both listings, as the scrape fetches them
 
 pytestmark = pytest.mark.live
-
-UPCOMING = "http://ufcstats.com/statistics/events/upcoming"
 
 
 def test_live_handshake_and_page(tmp_path):
     client = Client(cookie_file=tmp_path / "c.json")
-    text = client.get(UPCOMING)
+    text = client.get(UPCOMING_URL)
 
     assert not is_challenge(text)
     assert "b-statistics__table-events" in text  # the table parsers.py reads

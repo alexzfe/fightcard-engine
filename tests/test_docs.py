@@ -430,6 +430,21 @@ def test_service_doc_says_the_ufcstats_client_uses_one_http_session_per_run():
         assert term in run, term
 
 
+def test_docs_say_the_scrape_fetches_https_www_and_correct_the_one_session_diagnosis():
+    """Task 5: the cause was ufcstats' http -> https -> www redirect turning the challenge POST into a GET."""
+    run = " ".join(service_doc().split("## A run")[1].split("\n## ")[0].split())
+    assert "`https://www.ufcstats.com`" in run
+    evidence = (REPO / "docs" / "tdd" / "one-session.tdd.md").read_text()
+    assert "## Correction 2026-11-28" in evidence
+    correction = " ".join(evidence.split("## Correction 2026-11-28")[1].split("\n## ")[0].split())
+    for term in ("301", "turned the POST into a GET", "`https://www.ufcstats.com`", "PENDING"):
+        assert term in correction, term
+    plan = (REPO / "docs" / "superpowers" / "plans" / "2026-11-28-ufcstats-one-session.md").read_text()
+    assert "### Task 5" in plan
+    contract = (REPO / "docs" / "CONTRACT.md").read_text()
+    assert "`https://www.ufcstats.com/statistics/events/completed?page=all`" in contract
+
+
 def test_scraper_evidence_points_at_the_one_session_evidence():
     step0 = (REPO / "docs" / "tdd" / "scraper.tdd.md").read_text().split("## Step 0")[1].split("\n## ")[0]
     assert "**Update 2026-11-28:**" in step0 and "one-session.tdd.md" in step0
