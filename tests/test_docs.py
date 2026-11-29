@@ -437,7 +437,7 @@ def test_docs_say_the_scrape_fetches_https_www_and_correct_the_one_session_diagn
     evidence = (REPO / "docs" / "tdd" / "one-session.tdd.md").read_text()
     assert "## Correction 2026-11-28" in evidence
     correction = " ".join(evidence.split("## Correction 2026-11-28")[1].split("\n## ")[0].split())
-    for term in ("301", "turned the POST into a GET", "`https://www.ufcstats.com`", "PENDING"):
+    for term in ("301", "turned the POST into a GET", "`https://www.ufcstats.com`", "PASSED"):
         assert term in correction, term
     plan = (REPO / "docs" / "superpowers" / "plans" / "2026-11-28-ufcstats-one-session.md").read_text()
     assert "### Task 5" in plan
