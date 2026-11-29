@@ -38,7 +38,7 @@ twice, then the browser halt.
 - **The fix (Task 5):** the scrape fetches `https://www.ufcstats.com`; the client posts the solution to the final URL
   of the challenge response and never follows a redirect of the POST (a 3xx logs `challenge POST redirected to
   <Location>` and is no cookie).
-- **The live run is still PENDING** (below). Nothing in Task 5 was run against ufcstats.
+- **The live run PASSED at `660ea84`** (below), run by the user on 2026-11-28.
 
 ### Persisted URLs
 
@@ -75,7 +75,7 @@ suite (`-m live`, `docker` and `seed` deselected). The base, `7f18a72`: 1229 pas
 | 2, review fix: a POST that returns only the `_fmc` it was sent is no new cookie | `bc24cc1` | `c7a785c` | `uv run pytest tests/ufcstats/test_client.py` | 1 failed, 39 passed: `test_post_returning_the_same_cookie_counts_as_no_new_cookie`. Full suite: 1 failed, 1240 passed, 1 skipped | 1241 passed, 1 skipped |
 | 3 (option A): the browser fallback halts plainly when the image has no browser | `0ccd141` | `f19e5c1` | `uv run pytest tests/ufcstats/test_client.py` | 1 failed, 41 passed: `test_missing_browser_halts_with_a_plain_message` (the Halt was `browser fallback failed: …` with the banner). Full suite: 1 failed, 1242 passed, 1 skipped | 1243 passed, 1 skipped |
 | 4: docs (SERVICE.md "A run", scraper.tdd.md Step 0, this file) | `6cd448c` | `aba5044` | `uv run pytest tests/test_docs.py` | 2 failed, 191 passed | 1245 passed, 1 skipped |
-| 5: fetch `https://www.ufcstats.com`; the challenge POST goes to the final URL and is never redirected | `0787818` | the commit after it | `uv run pytest` | 81 failed, 1171 passed, 1 skipped: 4 in test_client.py (the new tests), 76 in test_scrape_stage/history/live (their `BASE` is now the fetched form, so the stage's `http://ufcstats.com` requests 404 in the fake; 2 of them new), 1 in test_docs.py | 1252 passed, 1 skipped |
+| 5: fetch `https://www.ufcstats.com`; the challenge POST goes to the final URL and is never redirected | `0787818` | `660ea84` | `uv run pytest` | 81 failed, 1171 passed, 1 skipped: 4 in test_client.py (the new tests), 76 in test_scrape_stage/history/live (their `BASE` is now the fetched form, so the stage's `http://ufcstats.com` requests 404 in the fake; 2 of them new), 1 in test_docs.py | 1252 passed, 1 skipped |
 
 Tests that passed at RED, as planned (they guard behaviour the `Client` already had):
 
@@ -90,7 +90,7 @@ Tests that passed at RED, as planned (they guard behaviour the `Client` already 
 | Command | Run by | Result |
 |---|---|---|
 | `uv run pytest -m live tests/ufcstats/test_client_live.py -v` at `e0ea687` (Tasks 1-4) | the user | FAILED: `challenge POST returned 200 without _fmc` twice, then the browser halt (see the Correction) |
-| the same, with Task 5 | the user (Claude makes no ufcstats requests) | **PENDING: not run yet. Paste the output here.** |
+| the same, at `660ea84` (with Task 5) | the user (Claude makes no ufcstats requests) | PASSED: `tests/ufcstats/test_client_live.py::test_live_handshake_and_page PASSED`, `1 passed in 9.61s` |
 
 `test_live_handshake_and_page` expects, with one `Client`: the upcoming page (`stage.UPCOMING_URL`) and then the completed events listing
 (`stage.COMPLETED_URL`), neither a challenge page, `b-statistics__table-events` in both, at most 4 requests (GET,
@@ -112,7 +112,7 @@ challenge POST, GET, then the listing).
 | 10 | A 2xx POST whose reply carries only the `_fmc` that was sent is no new cookie: the file and its `obtained_at` stay, `challenge POST returned 200 without _fmc` is logged, the client goes on to the browser fallback | `test_post_returning_the_same_cookie_counts_as_no_new_cookie` | unit | PASS |
 | 11 | With no browser installed the run halts with exactly `browser fallback unavailable: no browser in this image`, no banner, no cookie file (Review Focus 5) | `test_missing_browser_halts_with_a_plain_message` | unit | PASS |
 | 12 | Any other browser error still halts as `browser fallback failed: …` | `test_other_browser_errors_keep_their_message` | unit | PASS |
-| 13 | The real handshake: one `Client`, the upcoming page and then the completed events listing, at most 4 requests | `test_client_live.py::test_live_handshake_and_page` | live (`-m live`) | PENDING (user step) |
+| 13 | The real handshake: one `Client`, the upcoming page and then the completed events listing, at most 4 requests | `test_client_live.py::test_live_handshake_and_page` | live (`-m live`) | PASS (user, `660ea84`) |
 | 15 | Everything the stage requests is on `https://www.ufcstats.com`, a listing's `http://ufcstats.com` links too | `test_scrape_stage.py::test_everything_is_fetched_from_https_www` | unit (FakeClient) | PASS |
 | 16 | The store's `pages` rows keep their `http://ufcstats.com/…` keys; the store is still what `history ingest` makes of the same pages | `test_scrape_history.py::test_pages_keep_their_http_keys_though_fetched_from_https_www`, `test_the_store_is_what_history_ingest_makes_of_the_same_pages`, `test_scrape_live.py::test_results_go_into_the_history_store_too` | unit | PASS |
 | 17 | A challenge served after a redirect is posted to the final URL's host (`https://www.ufcstats.com/__c`), with the final URL as referer | `test_client.py::test_challenge_served_after_a_redirect_is_posted_to_the_final_url` | unit (FakeTransport) | PASS |
@@ -153,7 +153,7 @@ The two changed modules, `client.py` and `pow.py`, are at 100%. The 6 missed lin
 | 2 review fixes | APPROVE | |
 | 3 (option A) | APPROVE | |
 | 4 | APPROVE | The live run is pending (above). Nits, fixed in the commit after `aba5044`: the live test read one page, and row 6 named a test id that doesn't exist (`[2]`) |
-| 5 | not reviewed yet | |
+| 5 | APPROVE | nits: no offline test against the real curl_cffi (the reviewer checked it by hand against a local server that 301s twice across hosts); `resp.url` may carry an explicit `:443` into Origin if a caller ever enters through the redirect (the stage doesn't); this row |
 | Whole branch (Tasks 1-4) | APPROVE, conditional on the live run, which then failed (Correction) | The `challenge POST returned … without _fmc` warning keeps its wording, to match the prod logs. curl_cffi should be declared directly (follow-up, below). The live test now covers a second page on the same session |
 
 ## Decisions
