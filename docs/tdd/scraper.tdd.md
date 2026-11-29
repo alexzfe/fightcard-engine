@@ -6,7 +6,7 @@
 
 ## Step 0: live PoW spike
 
-**Update 2026-11-28:** ufcstats reworked the challenge page (`target="00"`) and now ties a solution and its `_fmc` to the client that fetched the challenge. `ScraplingTransport` (scrapling `Fetcher` for GETs, a new curl_cffi session for each POST) is replaced by `CurlTransport`, one curl_cffi session per `Client`. Rows 24 and 26 below name tests that were swapped for the `test_curl_transport_*` ones. See [one-session.tdd.md](one-session.tdd.md).
+**Update 2026-11-28:** ufcstats reworked the challenge page (`target="00"`) and now ties a solution and its `_fmc` to the client that fetched the challenge. `ScraplingTransport` (scrapling `Fetcher` for GETs, a new curl_cffi session for each POST) is replaced by `CurlTransport`, one curl_cffi session per `Client`. Rows 24 and 26 below name tests that were swapped for the `test_curl_transport_*` ones. See [one-session.tdd.md](one-session.tdd.md); its "Correction 2026-11-28" replaces the client-tie reading: ufcstats' new http → https → www redirect turned the challenge POST into a GET, and the scrape now fetches `https://www.ufcstats.com`.
 
 **Update 2026-10-25:** the user authorized ufcstats scraping, and the orchestrator ran the live scrape. That run exposed 2 client bugs, now fixed (see "Fix cycle: live-run bugs" below). The Python solver path is verified live: a POST with the corrected format returns 204 + `Set-Cookie: _fmc`, and the next GET returns the real page.
 

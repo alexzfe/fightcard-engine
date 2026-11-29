@@ -36,7 +36,9 @@ import sqlite3
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from fightcard.history import ingest
 from fightcard.history.ingest import (
     LISTING_URL,
     MissingOutcome,
@@ -63,9 +65,29 @@ from fightcard.ufcstats.parsers import (
 
 log = logging.getLogger(__name__)
 
-BASE_URL = "http://ufcstats.com"
+# Everything is fetched from here. http://ufcstats.com answers 301 to https and then 301 to www (2026-11-28), and
+# the proof-of-work POST doesn't survive a redirect. The history store's `pages` rows stay keyed by
+# `ingest.BASE_URL` (http://ufcstats.com/...), as `history ingest` keys them: see `page_url`.
+BASE_URL = "https://www.ufcstats.com"
+
+
+def _on(base: str, url: str) -> str:
+    parts = urlsplit(url)
+    return f"{base}{parts.path}" + (f"?{parts.query}" if parts.query else "")
+
+
+def fetch_url(url: str) -> str:
+    """A ufcstats URL in any form (a listing's own link is http://ufcstats.com/...) as it is fetched."""
+    return _on(BASE_URL, url)
+
+
+def page_url(url: str) -> str:
+    """A ufcstats URL as the history store's `pages` row is keyed (and `page_path` reads it)."""
+    return _on(ingest.BASE_URL, url)
+
+
 UPCOMING_URL = f"{BASE_URL}/statistics/events/upcoming"
-COMPLETED_URL = LISTING_URL  # ?page=all: the whole listing, as `history ingest` reads it
+COMPLETED_URL = fetch_url(LISTING_URL)  # ?page=all: the whole listing, as `history ingest` reads it
 FIGHTER_MAX_AGE = timedelta(days=30)
 BACKFILL_PER_RUN = 20  # completed events refetched per run for the history store (~1 request each)
 BACKFILL_RETRY = timedelta(days=7)  # a skipped backfill event is tried again after this
@@ -222,7 +244,7 @@ class _Run:
         self.upcoming_ids: list[str] = []
         self.backfilled: set[str] = set()  # completed events refetched only for the history store
         self.skipped: dict[str, str] = {}  # backfill events skipped this run -> why (`backfill_skips`)
-        # for the history store: pages as fetched (url -> html) and as parsed
+        # for the history store: pages as fetched (`page_url` -> html) and as parsed
         self.pages: dict[str, str] = {}
         self.parsed: dict[str, ParsedEvent] = {}
         self.fighter_pages: dict[str, Fighter] = {}
@@ -230,8 +252,8 @@ class _Run:
         self.completed: set[str] = set()  # completed per the listing (`completed_ids`): settles empty cards
 
     def _get(self, url: str) -> str:
-        html = self.client.get(url)
-        self.pages[url] = html
+        html = self.client.get(fetch_url(url))
+        self.pages[page_url(url)] = html
         return html
 
     def _detail(self, url: str, event_id: str) -> Event:
@@ -345,7 +367,7 @@ class _Run:
 
     def _forget(self, url: str, event_id: str) -> None:
         """Keep a fetched event page out of the history store."""
-        self.pages.pop(url, None)
+        self.pages.pop(page_url(url), None)
         self.parsed.pop(event_id, None)
 
     def fighter_details(self) -> None:
@@ -449,7 +471,7 @@ def _store_live(history: sqlite3.Connection, pages: list[tuple[str, str, ParsedE
     history.execute("BEGIN IMMEDIATE")
     try:
         for url, html, parsed in pages:
-            record_page(history, url, page_path(url), html.encode("utf-8"), iso(now))
+            record_page(history, page_url(url), page_path(page_url(url)), html.encode("utf-8"), iso(now))
             row = history.execute("SELECT source FROM events WHERE event_id = ?", (parsed.event.id,)).fetchone()
             upsert_card(history, parsed, {parsed.event.id} if row and row[0] == "listing" else set(), set())
         history.commit()

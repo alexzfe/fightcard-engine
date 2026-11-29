@@ -18,6 +18,8 @@
 - A `_fmc` earned in a curl_cffi session and then sent by scrapling's `Fetcher` still got the challenge page. So the cookie is tied to the client too.
 - During the 2026-11-21 fight night there were no 403/429 responses and no backoffs. This is a global change at ufcstats, not throttling.
 
+> **Correction 2026-11-28 (Task 5):** the "tied to the client" reading above was wrong. The user's live run after Tasks 1-4 failed the same way. The cause is a redirect: `http://ufcstats.com/…` answers 301 to `https://ufcstats.com:443/…`, which answers 301 to `https://www.ufcstats.com:443/…`, and curl repeats a redirected POST as a GET. The hand-run that passed used `https://www.ufcstats.com` directly. See Task 5.
+
 ## Global Constraints
 
 - At least 3 s between ufcstats requests; 403/429/5xx back off 120 s, and the second in a row halts. Unchanged (`Client`).
@@ -111,6 +113,31 @@
 - [ ] **Step 3:** push the branch `fix/ufcstats-one-session` and open a PR. CI green. Claude may merge it (allowed since 2026-11-08). The merge deploys staging.
 - [ ] **Step 4: user step.** Tag prod `v0.6.1` (prod tags are admins only).
 - [ ] **Step 5: user step, verify on the VPS:** `docker compose exec app fightcard-service run` shows `step=scrape status=ok` … `step=publish status=ok`. `curl -s https://ufc-data.xlobax.com/v1/index.json` has today's `generated_at`. The next site `refresh` closes issue #28.
+
+### Task 5: fetch `https://www.ufcstats.com`; never let the challenge POST be redirected
+
+Added 2026-11-28, after the user's live run of Task 2 Step 6 failed with `challenge POST returned 200 without _fmc` (twice) and then the browser halt.
+
+**Finding** (`curl -sI`, by the user): `http://ufcstats.com/…` → 301 → `https://ufcstats.com:443/…` → 301 → `https://www.ufcstats.com:443/…`. The engine fetched `http://ufcstats.com` and posted the solution to `urljoin(url, "/__c")` = `http://ufcstats.com/__c`. curl followed the 301 and turned the POST into a GET, which returned 200 with no `_fmc`. A cookie passed per request for `ufcstats.com` isn't sent to `www.ufcstats.com` after the redirect either. By hand on the VPS with `https://www.ufcstats.com`: one session, GET, POST → 204 + `Set-Cookie: _fmc` (no Domain, Secure, Path=/), and the reload passed.
+
+**Files:**
+- Modify: `src/fightcard/ufcstats/stage.py` (`BASE_URL`, `fetch_url`, `page_url`, `_Run._get`, `_Run._forget`, `_store_live`)
+- Modify: `src/fightcard/ufcstats/client.py` (`HttpResponse.url` and `.location`, `CurlTransport`, `Client._post_solution`, `Client.get`)
+- Test: `tests/ufcstats/test_client.py`, `test_scrape_stage.py`, `test_scrape_history.py`, `test_scrape_live.py`, `test_client_live.py`, `tests/test_docs.py`
+- Docs: `docs/SERVICE.md`, `docs/CONTRACT.md`, `docs/tdd/one-session.tdd.md`, `docs/tdd/scraper.tdd.md`
+
+**Interfaces:**
+- `stage.BASE_URL = "https://www.ufcstats.com"`: `UPCOMING_URL`, `COMPLETED_URL`, `event_url` and `fighter_url` are built on it. `stage.fetch_url(url)` puts any ufcstats URL on it (a listing's own links are `http://ufcstats.com/…`), and `_Run._get` fetches through it.
+- **Persisted URLs stay as they are.** The history store's `pages` table is keyed by url, in `history ingest`'s form (`ingest.BASE_URL = "http://ufcstats.com"`, `ingest.LISTING_URL`, the cache's `_fetch_log.jsonl`). `stage.page_url(url)` gives that form, and the stage records pages under it. `ingest.py` is unchanged. data/ holds no ufcstats URL.
+- `HttpResponse(status, text, cookies, url="", location="")`: `url` is the final URL after redirects, `location` the Location header of a redirect that wasn't followed. `CurlTransport` fills both.
+- `Client` posts to `urljoin(resp.url or url, challenge.path)`, with that final URL as the referer.
+- `CurlTransport.post` passes `allow_redirects=False`. A 3xx reply to the POST logs `challenge POST redirected to <Location>` and counts as no cookie.
+
+- [x] **Step 1: failing tests.** `test_challenge_served_after_a_redirect_is_posted_to_the_final_url`, `test_redirected_challenge_post_is_no_cookie`, `test_curl_transport_get_reports_the_final_url`, `test_curl_transport_post_does_not_follow_redirects` (test_client.py); `test_everything_is_fetched_from_https_www` (test_scrape_stage.py, whose `BASE` becomes the fetched form); `test_pages_keep_their_http_keys_though_fetched_from_https_www` (test_scrape_history.py); the docs test.
+- [x] **Step 2: run** `uv run pytest`. RED: 81 failed, 1171 passed, 1 skipped.
+- [x] **Step 3: implement** as in Interfaces.
+- [x] **Step 4: run** `uv run pytest`. GREEN: 1252 passed, 1 skipped.
+- [ ] **Step 5: user step.** `uv run pytest -m live tests/ufcstats/test_client_live.py -v` (the test reads `stage.UPCOMING_URL` and `stage.COMPLETED_URL`). Still PENDING.
 
 ## Out of scope (follow-ups)
 
