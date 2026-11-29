@@ -4,6 +4,7 @@ import pytest
 from fightcard.ufcstats.client import Client, Halt, HttpError, HttpResponse, TransportError
 
 URL = "http://ufcstats.com/statistics/events/upcoming"
+WWW_URL = "https://www.ufcstats.com/statistics/events/upcoming"  # where URL ends up: 301 to https, 301 to www
 DAY = 86400
 
 
@@ -248,10 +249,12 @@ class FakeScraplingResponse:
 
 
 class FakeCurlResponse:
-    def __init__(self, status_code=200, text="page", cookies=None):
+    def __init__(self, status_code=200, text="page", cookies=None, url="", headers=None):
         self.status_code = status_code
         self.text = text
         self.cookies = cookies if cookies is not None else {}
+        self.url = url
+        self.headers = headers or {}
 
 
 class FakeCurlSession:
@@ -349,6 +352,32 @@ def test_curl_transport_post_format():
 
     transport.post(POST_URL, {"nonce": "a+b/c", "n": "17"}, {}, referer=URL)
     assert session.calls[-1][2]["data"] == "nonce=a%2Bb%2Fc&n=17"
+
+
+def test_curl_transport_get_reports_the_final_url():
+    from fightcard.ufcstats import client as mod
+
+    session = FakeCurlSession()
+    session.replies = [FakeCurlResponse(200, "page", url=WWW_URL)]  # curl followed the redirects
+    resp = mod.CurlTransport(session_factory=lambda: session).get(URL, {})
+
+    assert resp.url == WWW_URL
+    assert resp == HttpResponse(200, "page", {}, url=WWW_URL)
+
+
+def test_curl_transport_post_does_not_follow_redirects():
+    """curl turns a redirected POST into a GET, and that GET's 200 looks like an answer."""
+    from fightcard.ufcstats import client as mod
+
+    session = FakeCurlSession()
+    session.replies = [FakeCurlResponse(301, "", url=POST_URL, headers={"Location": "https://ufcstats.com:443/__c"})]
+    transport = mod.CurlTransport(session_factory=lambda: session)
+    resp = transport.post(POST_URL, {"nonce": "abc", "n": "7"}, {}, referer=URL)
+
+    assert session.calls[0][2]["allow_redirects"] is False
+    assert (resp.status, resp.location) == (301, "https://ufcstats.com:443/__c")
+    assert transport.get(URL, {}).location == ""  # no Location header
+    assert "allow_redirects" not in session.calls[1][2]  # GETs still follow redirects
 
 
 def _real_jar(cookies):
@@ -470,6 +499,44 @@ def test_post_returning_the_same_cookie_counts_as_no_new_cookie(
     assert cookie_file.read_text() == saved  # not rewritten: the dead cookie keeps its obtained_at
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert warnings.count("challenge POST returned 200 without _fmc") == 2
+
+
+def test_challenge_served_after_a_redirect_is_posted_to_the_final_url(clock, cookie_file, fixture_html):
+    """GET http://ufcstats.com/... is redirected to https://www.ufcstats.com/...: the solution goes there, not to
+    http://ufcstats.com/__c, where the POST would be redirected (and become a GET)."""
+    challenge = HttpResponse(200, fixture_html("challenge_target.html"), url=WWW_URL)
+    client, transport = make_client(
+        clock, cookie_file, [challenge, HttpResponse(204, "", {"_fmc": "new"}, url="https://www.ufcstats.com/__c"),
+                             ok("real")]
+    )
+
+    assert client.get(URL) == "real"
+
+    get1, post, get2 = transport.calls
+    assert get1["url"] == URL
+    assert (post["method"], post["url"]) == ("POST", "https://www.ufcstats.com/__c")
+    assert post["referer"] == WWW_URL  # CurlTransport takes Origin from it: https://www.ufcstats.com
+    assert (get2["url"], get2["cookies"]) == (URL, {"_fmc": "new"})
+    assert json.loads(cookie_file.read_text())["value"] == "new"
+
+
+def test_redirected_challenge_post_is_no_cookie(clock, cookie_file, fixture_html, caplog):
+    """A 3xx to the POST is never an answer, whatever cookie the session jar holds by then."""
+    challenge = HttpResponse(200, fixture_html("challenge_target.html"))
+    moved = HttpResponse(301, "", {"_fmc": "jar"}, url=POST_URL, location="https://ufcstats.com:443/__c")
+    client, transport = make_client(
+        clock, cookie_file, [challenge, moved, challenge, moved, challenge], browser=lambda url: None
+    )
+
+    with caplog.at_level("WARNING", logger="fightcard.ufcstats.client"), pytest.raises(Halt):
+        client.get(URL)
+
+    assert [c["method"] for c in transport.calls] == ["GET", "POST", "GET", "POST", "GET"]
+    assert all(c["cookies"] == {} for c in transport.calls)
+    assert not cookie_file.exists()
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings.count("challenge POST redirected to https://ufcstats.com:443/__c") == 2
+    assert not any("without _fmc" in w for w in warnings)
 
 
 def test_stealthy_cookie_returns_fmc(monkeypatch):

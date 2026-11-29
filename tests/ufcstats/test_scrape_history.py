@@ -13,7 +13,17 @@ from pathlib import Path
 
 import pytest
 from bs4 import BeautifulSoup
-from test_scrape_stage import BASE, COMPLETED_ID, NOW, UPCOMING_CARD, UPCOMING_IDS, FakeClient, read_fixture, site_pages
+from test_scrape_stage import (
+    BASE,
+    COMPLETED_ID,
+    NOW,
+    STORED,
+    UPCOMING_CARD,
+    UPCOMING_IDS,
+    FakeClient,
+    read_fixture,
+    site_pages,
+)
 
 from fightcard.cli import main
 from fightcard.history import ingest as ingest_mod
@@ -30,7 +40,8 @@ from fightcard.ufcstats.parsers import parse_event_detail
 
 HISTORY_HTML = Path(__file__).resolve().parent.parent / "fixtures" / "history" / "html"
 MODEL_DIR = Path(__file__).resolve().parents[2] / "model"
-CARD_URL = f"{BASE}/event-details/{COMPLETED_ID}"
+CARD_URL = f"{BASE}/event-details/{COMPLETED_ID}"  # as fetched
+CARD_PAGE = f"{STORED}/event-details/{COMPLETED_ID}"  # as the store's `pages` row is keyed
 CARD = parse_event_detail(read_fixture("event_detail_completed.html"), COMPLETED_ID).event
 WINNERS = sorted({f.result.winner for f in CARD.fights if f.result and f.result.winner})
 
@@ -183,7 +194,7 @@ def test_the_store_is_what_history_ingest_makes_of_the_same_pages(tmp_path, db):
 def test_fetched_pages_are_recorded_with_this_run_s_time(tmp_path, db):
     assert run(tmp_path, db, client()) == 0
     stamp = stage.iso(NOW)
-    assert db.execute("SELECT fetched_at FROM pages WHERE url = ?", (CARD_URL,)).fetchone() == (stamp,)
+    assert db.execute("SELECT fetched_at FROM pages WHERE url = ?", (CARD_PAGE,)).fetchone() == (stamp,)
     fighter = CARD.fights[0].red
     assert db.execute("SELECT fetched_at FROM fighters WHERE fighter_id = ?", (fighter,)).fetchone() == (stamp,)
 
@@ -196,8 +207,20 @@ def test_the_full_completed_listing_is_refreshed_even_with_recent_zero(tmp_path,
     assert run(tmp_path, db, c, recent=0) == 0
     assert stage.COMPLETED_URL == f"{BASE}/statistics/events/completed?page=all"  # what `history ingest` reads
     assert stage.COMPLETED_URL in c.urls
-    assert db.execute("SELECT path, fetched_at FROM pages WHERE url = ?", (stage.COMPLETED_URL,)).fetchone() == (
+    assert ingest_mod.LISTING_URL == f"{STORED}/statistics/events/completed?page=all"  # the row's key, unchanged
+    assert db.execute("SELECT path, fetched_at FROM pages WHERE url = ?", (ingest_mod.LISTING_URL,)).fetchone() == (
         "listings/events_completed.html", stage.iso(NOW))
+
+
+def test_pages_keep_their_http_keys_though_fetched_from_https_www(tmp_path, db):
+    """The store's `pages` rows are keyed by url: a new key form would add a second row for every page."""
+    seeded = {url for (url,) in db.execute("SELECT url FROM pages")}
+    c = client()
+    assert run(tmp_path, db, c) == 0
+    assert all(u.startswith("https://www.ufcstats.com/") for u in c.urls)
+    after = {url for (url,) in db.execute("SELECT url FROM pages")}
+    assert CARD_PAGE in after - seeded
+    assert [u for u in after if not u.startswith("http://ufcstats.com/")] == []
 
 
 def test_without_a_store_recent_zero_still_skips_the_listing(tmp_path):
@@ -412,6 +435,7 @@ def test_without_a_store_a_data_write_failing_exits_1_without_a_traceback(tmp_pa
 
 OLD_ID = "0123456789abcdef"  # a completed event in data/, not in this run's cards
 OLD_URL = f"{BASE}/event-details/{OLD_ID}"
+OLD_PAGE = f"{STORED}/event-details/{OLD_ID}"
 OLD = CARD.model_copy(update={"id": OLD_ID, "date": "2019-03-02"})
 
 
@@ -423,7 +447,7 @@ def test_a_backfill_page_that_404s_is_skipped_with_a_warning(tmp_path, db, caplo
     assert OLD_URL in c.urls
     assert OLD_ID in caplog.text and "skipping" in caplog.text
     assert db.execute("SELECT COUNT(*) FROM events WHERE event_id = ?", (OLD_ID,)).fetchone() == (0,)
-    assert db.execute("SELECT COUNT(*) FROM pages WHERE url = ?", (OLD_URL,)).fetchone() == (0,)
+    assert db.execute("SELECT COUNT(*) FROM pages WHERE url = ?", (OLD_PAGE,)).fetchone() == (0,)
     assert (tmp_path / "data" / "events" / f"{OLD_ID}.json").read_bytes() == before
     assert len(card_rows(db)) == len(CARD.fights)  # the rest of the run went in
 
@@ -436,7 +460,7 @@ def test_a_backfill_page_without_outcomes_is_skipped_with_a_warning(tmp_path, db
     assert run(tmp_path, db, c) == 0
     assert OLD_ID in caplog.text and "skipping" in caplog.text and CARD.fights[0].id in caplog.text
     assert db.execute("SELECT COUNT(*) FROM events WHERE event_id = ?", (OLD_ID,)).fetchone() == (0,)
-    assert db.execute("SELECT COUNT(*) FROM pages WHERE url = ?", (OLD_URL,)).fetchone() == (0,)
+    assert db.execute("SELECT COUNT(*) FROM pages WHERE url = ?", (OLD_PAGE,)).fetchone() == (0,)
     assert (tmp_path / "data" / "events" / f"{OLD_ID}.json").read_bytes() == before
     assert card_rows(db) == [(f.id, f.result.outcome, f.result.winner, f.result.method) for f in CARD.fights]
 
@@ -514,7 +538,7 @@ def test_an_upcoming_event_skipped_for_0_fights_stays_out_of_the_store_as_out_of
     assert f"{BASE}/event-details/{far}" in c.urls
     assert not (tmp_path / "data" / "events" / f"{far}.json").exists()
     assert db.execute("SELECT COUNT(*) FROM events WHERE event_id = ?", (far,)).fetchone() == (0,)
-    assert db.execute("SELECT COUNT(*) FROM pages WHERE url = ?", (f"{BASE}/event-details/{far}",)).fetchone() == (0,)
+    assert db.execute("SELECT COUNT(*) FROM pages WHERE url = ?", (f"{STORED}/event-details/{far}",)).fetchone() == (0,)
     assert db.execute("SELECT COUNT(*) FROM events WHERE event_id = ?", (UPCOMING_IDS[0],)).fetchone() == (1,)
 
 

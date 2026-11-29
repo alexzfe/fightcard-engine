@@ -19,7 +19,8 @@ def read_fixture(name: str) -> str:
 
 NOW = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
 NOW_ISO = "2026-10-15T12:00:00Z"
-BASE = "http://ufcstats.com"
+BASE = "https://www.ufcstats.com"  # what the stage fetches
+STORED = "http://ufcstats.com"  # the form the history store's `pages` rows are keyed by (`history ingest`'s)
 UPCOMING_IDS = [e.id for e in parse_event_list(read_fixture("upcoming.html"))]
 COMPLETED_ID = "7f98d9d5a10fa25c"
 UPCOMING_CARD = parse_event_detail(read_fixture("event_detail_upcoming.html"), "x")
@@ -111,6 +112,21 @@ def test_fresh_scrape_writes_events_fighters_and_index(tmp_path):
     assert fighters["b6452706b373eea1"].height_in == 71.0
     # each fighter page fetched once even though they appear on 7 cards
     assert len(fighter_urls(client)) == len(expected)
+
+
+def test_everything_is_fetched_from_https_www(tmp_path):
+    """http://ufcstats.com answers 301 to https, then 301 to www (2026-11-28): a challenge POST doesn't survive that."""
+    assert stage.UPCOMING_URL.startswith("https://www.ufcstats.com/")
+    assert stage.UPCOMING_URL == f"{BASE}/statistics/events/upcoming"
+    assert stage.COMPLETED_URL == f"{BASE}/statistics/events/completed?page=all"
+    assert stage.event_url("abc") == f"{BASE}/event-details/abc"
+    assert stage.fighter_url("abc") == f"{BASE}/fighter-details/abc"
+
+    client = make_client()
+    assert scrape(tmp_path, client) == 0
+    # the listings' own links are http://ufcstats.com/event-details/...: fetched from https://www all the same
+    assert "http://ufcstats.com/event-details/" in read_fixture("upcoming.html")
+    assert [u for u in client.urls if not u.startswith("https://www.ufcstats.com/")] == []
 
 
 def test_event_files_follow_contract_formatting(tmp_path):
